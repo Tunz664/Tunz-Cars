@@ -295,6 +295,49 @@ const rasterizeLogoForPdf = (logoSrc) => new Promise((resolve) => {
   img.src = logoSrc;
 });
 
+const getDocLineItems = (docItem) => {
+  const isCars = docItem.division === 'Tunz Cars';
+  const isTrip = docItem.unitLabel === 'Trip';
+  const qtyVal = Math.max(1, Number(docItem.qty || 1));
+  const unitLabel = docItem.unitLabel || (isCars ? (isTrip ? 'Trip' : (qtyVal === 1 ? 'Day' : 'Days')) : 'Units');
+  const rateVal = Number(docItem.unitRate || 0);
+  const mainLine = {
+    id: 'main',
+    name: docItem.itemSummary || 'Primary Item / Service',
+    qty: qtyVal,
+    unitLabel,
+    unitRate: rateVal,
+    lineTotal: qtyVal * rateVal,
+    isMain: true
+  };
+  const extras = (Array.isArray(docItem.extraItems) ? docItem.extraItems : [])
+    .filter(x => String(x?.name || '').trim() || Number(x?.qty || 0) > 0 || Number(x?.unitRate || 0) > 0)
+    .map((x, idx) => {
+      const eQty = Math.max(1, Number(x.qty || 1));
+      const eRate = Number(x.unitRate || 0);
+      return {
+        id: x.id || `extra-${idx}`,
+        name: String(x.name || 'Additional Item'),
+        qty: eQty,
+        unitLabel: x.unitLabel || 'Units',
+        unitRate: eRate,
+        lineTotal: eQty * eRate,
+        isMain: false
+      };
+    });
+  return [mainLine, ...extras];
+};
+
+const getDocGrandTotal = (docItem) => {
+  const lines = getDocLineItems(docItem);
+  if (lines.length > 1) {
+    return lines.reduce((sum, l) => sum + Number(l.lineTotal || 0), 0);
+  }
+  const explicitTotal = Number(docItem.totalAmount);
+  if (!isNaN(explicitTotal) && explicitTotal > 0) return explicitTotal;
+  return lines.reduce((sum, l) => sum + Number(l.lineTotal || 0), 0);
+};
+
 const generateAndSaveQuotePdf = async (docItem, settings) => {
   const safeFileName = `${docItem.id}_${String(docItem.clientName || 'Client').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
   try {
@@ -303,7 +346,8 @@ const generateAndSaveQuotePdf = async (docItem, settings) => {
     const isCars = docItem.division === 'Tunz Cars';
     const qtyVal = Math.max(1, Number(docItem.qty || 1));
     const unitLabel = docItem.unitLabel || (isCars ? (qtyVal === 1 ? 'Day' : 'Days') : 'Units');
-    const totalAmt = Number(docItem.totalAmount || 0);
+    const allLines = getDocLineItems(docItem);
+    const totalAmt = getDocGrandTotal(docItem);
     const exclGst = totalAmt / 1.1;
     const gstAmt = totalAmt - exclGst;
 
@@ -361,6 +405,93 @@ const generateAndSaveQuotePdf = async (docItem, settings) => {
 
     // Client Details Box
     pdf.setFillColor(248, 250, 252);
+    pdf.setDrawColor(226, 232, 240);
+    pdf.setLineWidth(0.3);
+    pdf.roundedRect(15, 44, 180, 28, 2, 2, 'FD');
+
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8);
+    pdf.setTextColor(154, 123, 62);
+    pdf.text('CLIENT / ORGANIZATION:', 20, 50.5);
+
+    pdf.setTextColor(15, 23, 42);
+    pdf.setFontSize(10.5);
+    pdf.text(String(docItem.clientName || ''), 20, 56.5);
+
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8.5);
+    pdf.setTextColor(71, 85, 105);
+    const contactLine = [
+      docItem.clientContact ? `Contact: ${docItem.clientContact}` : '',
+      docItem.clientEmail ? `Email: ${docItem.clientEmail}` : ''
+    ].filter(Boolean).join('  •  ') || 'Contact: N/A';
+    pdf.text(contactLine, 20, 62.5);
+
+    if (isCars && docItem.startDate) {
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(8);
+      pdf.setTextColor(154, 123, 62);
+      pdf.text('HIRE / SERVICE PERIOD:', 190, 50.5, { align: 'right' });
+      pdf.setTextColor(22, 34, 56);
+      pdf.setFontSize(9.5);
+      pdf.text(`${docItem.startDate} to ${docItem.endDate || docItem.startDate}`, 190, 56.5, { align: 'right' });
+      pdf.setTextColor(158, 42, 43);
+      pdf.text(`Duration: ${qtyVal} ${unitLabel}`, 190, 62.5, { align: 'right' });
+    }
+
+    // Table Header
+    let y = 80;
+    pdf.setFillColor(22, 34, 56);
+    pdf.rect(15, y, 180, 9, 'F');
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8.5);
+    pdf.text('Description', 18, y + 6);
+    pdf.text('Qty / Days', 122, y + 6, { align: 'center' });
+    pdf.text('Unit Rate (PGK)', 158, y + 6, { align: 'right' });
+    pdf.text('Total (PGK)', 192, y + 6, { align: 'right' });
+
+    // Table Rows (Main Item + Any Extra Items)
+    y += 14;
+    allLines.forEach((lineItem, index) => {
+      pdf.setTextColor(15, 23, 42);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(9.5);
+      const titleLines = pdf.splitTextToSize(String(lineItem.name || ''), 90);
+      pdf.text(titleLines, 18, y);
+
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(9);
+      pdf.text(`${lineItem.qty} ${lineItem.unitLabel}`, 122, y, { align: 'center' });
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(8.5);
+      pdf.text(formatPGK(lineItem.unitRate), 158, y, { align: 'right' });
+      pdf.setFont('helvetica', 'bold');
+      pdf.text(formatPGK(lineItem.lineTotal), 192, y, { align: 'right' });
+
+      y += titleLines.length * 4.8 + 2.5;
+      if (index === 0 && isCars && docItem.startDate) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8);
+        pdf.setTextColor(51, 65, 85);
+        pdf.text(`Schedule: ${docItem.startDate} to ${docItem.endDate || docItem.startDate} (${qtyVal} ${unitLabel})`, 18, y);
+        y += 4.5;
+      }
+      if (index === 0 && docItem.notes) {
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8);
+        pdf.setTextColor(100, 116, 139);
+        const noteLines = pdf.splitTextToSize(String(docItem.notes), 92);
+        pdf.text(noteLines, 18, y);
+        y += noteLines.length * 4.2 + 2.5;
+      }
+      if (index < allLines.length - 1) {
+        pdf.setDrawColor(241, 245, 249);
+        pdf.line(18, y - 1, 192, y - 1);
+        y += 3;
+      }
+    });
+
     pdf.setDrawColor(226, 232, 240);
     pdf.setLineWidth(0.3);
     pdf.roundedRect(15, 44, 180, 28, 2, 2, 'FD');
@@ -743,11 +874,18 @@ function TunzAccessoriesSuite() {
   };
 
   const buildCustomerShareText = (docItem) => {
+    const lines = getDocLineItems(docItem);
+    const grandTotal = getDocGrandTotal(docItem);
     const qtyVal = Number(docItem.qty || 1);
     const label = docItem.unitLabel || (docItem.division === 'Tunz Cars' ? (qtyVal === 1 ? 'Day' : 'Days') : 'Units');
     const periodLine = (docItem.division === 'Tunz Cars' && docItem.startDate && docItem.endDate)
       ? `Period: ${docItem.startDate} to ${docItem.endDate} (${qtyVal} ${label})`
       : `Quantity: ${qtyVal} ${label} @ ${formatPGK(docItem.unitRate)}`;
+    const extrasText = lines.length > 1
+      ? `Additional Items:
+${lines.slice(1).map(x => `• ${x.name} (${x.qty} ${x.unitLabel} @ ${formatPGK(x.unitRate)}) = ${formatPGK(x.lineTotal)}`).join('
+')}`
+      : '';
     const isQuote = docItem.type === 'Quotation';
     return [
       `*${settings.companyName} — ${docItem.type || 'Official Document'}*`,
@@ -756,7 +894,8 @@ function TunzAccessoriesSuite() {
       `Client: ${docItem.clientName}`,
       `Item / Service: ${docItem.itemSummary}`,
       periodLine,
-      `Total Amount (PGK): ${formatPGK(docItem.totalAmount)} (10% GST Incl.)`,
+      extrasText,
+      `Total Amount (PGK): ${formatPGK(grandTotal)} (10% GST Incl.)`,
       !isQuote ? `Payment Ref: ${docItem.paymentRef || 'Verified'}` : `Validity: 14 Days from ${docItem.date}`,
       `Date: ${docItem.date}`,
       `Bank Acc: ${settings.bankName} (${settings.accountNumber})`,
@@ -1089,13 +1228,26 @@ function TunzAccessoriesSuite() {
       ? (isFlat ? 'Trip' : (resolvedQty === 1 ? 'Day' : 'Days'))
       : (editedInq.unitLabel || 'Units');
     const resolvedRate = Number(editedInq.unitRate || 0);
-    const resolvedTotal = resolvedQty * resolvedRate;
+    const cleanExtras = Array.isArray(editedInq.extraItems)
+      ? editedInq.extraItems
+          .filter(x => String(x?.name || '').trim() || Number(x?.unitRate || 0) > 0)
+          .map((x, i) => ({
+            id: x.id || `extra-${i}`,
+            name: String(x.name || 'Additional Item'),
+            qty: Math.max(1, Number(x.qty || 1)),
+            unitLabel: x.unitLabel || 'Units',
+            unitRate: Number(x.unitRate || 0)
+          }))
+      : [];
+    const extrasSum = cleanExtras.reduce((s, x) => s + x.qty * x.unitRate, 0);
+    const resolvedTotal = resolvedQty * resolvedRate + extrasSum;
 
     const updatedInq = {
       ...editedInq,
       qty: resolvedQty,
       unitLabel: resolvedUnitLabel,
       unitRate: resolvedRate,
+      extraItems: cleanExtras,
       totalAmount: resolvedTotal,
       status: 'Approved & Quoted'
     };
@@ -1121,6 +1273,7 @@ function TunzAccessoriesSuite() {
       qty: resolvedQty,
       unitLabel: resolvedUnitLabel,
       unitRate: resolvedRate,
+      extraItems: cleanExtras,
       totalAmount: resolvedTotal,
       paidAmount: 0,
       notes: `${updatedInq.details || ''} • Request Ref: ${updatedInq.id}`
@@ -3470,21 +3623,25 @@ function TunzAccessoriesSuite() {
                       <th className="p-2.5 text-right">Total (PGK)</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    <tr className="border-b border-slate-200">
-                      <td className="p-3">
-                        <div className="font-bold">{previewDoc.itemSummary}</div>
-                        {isCars && previewDoc.startDate && (
-                          <div className="text-slate-700 font-semibold mt-0.5">
-                            Schedule: {previewDoc.startDate} to {previewDoc.endDate || previewDoc.startDate} ({qtyVal} {unitLabel})
-                          </div>
-                        )}
-                        <div className="text-slate-500 mt-0.5">{previewDoc.notes}</div>
-                      </td>
-                      <td className="p-3 text-center font-extrabold text-sm">{qtyVal} {unitLabel}</td>
-                      <td className="p-3 text-right">{formatPGK(previewDoc.unitRate)}</td>
-                      <td className="p-3 text-right font-bold">{formatPGK(previewDoc.totalAmount)}</td>
-                    </tr>
+                  <tbody className="divide-y divide-slate-200">
+                    {getDocLineItems(previewDoc).map((lineItem, idx) => (
+                      <tr key={lineItem.id || idx}>
+                        <td className="p-3">
+                          <div className="font-bold">{lineItem.name}</div>
+                          {idx === 0 && isCars && previewDoc.startDate && (
+                            <div className="text-slate-700 font-semibold mt-0.5">
+                              Schedule: {previewDoc.startDate} to {previewDoc.endDate || previewDoc.startDate} ({qtyVal} {unitLabel})
+                            </div>
+                          )}
+                          {idx === 0 && previewDoc.notes && (
+                            <div className="text-slate-500 mt-0.5">{previewDoc.notes}</div>
+                          )}
+                        </td>
+                        <td className="p-3 text-center font-extrabold text-sm">{lineItem.qty} {lineItem.unitLabel}</td>
+                        <td className="p-3 text-right">{formatPGK(lineItem.unitRate)}</td>
+                        <td className="p-3 text-right font-bold">{formatPGK(lineItem.lineTotal)}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
 
@@ -3498,18 +3655,25 @@ function TunzAccessoriesSuite() {
                     )}
                   </div>
                   <div className="w-60 text-xs space-y-1.5">
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">Subtotal (Excl. GST):</span>
-                      <span>{formatPGK(previewDoc.totalAmount / 1.1)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">PNG GST (10%):</span>
-                      <span>{formatPGK(previewDoc.totalAmount - previewDoc.totalAmount / 1.1)}</span>
-                    </div>
-                    <div className="flex justify-between font-extrabold text-sm bg-[#162238] text-white p-2 rounded">
-                      <span>TOTAL (PGK):</span>
-                      <span>{formatPGK(previewDoc.totalAmount)}</span>
-                    </div>
+                    {(() => {
+                      const grandTot = getDocGrandTotal(previewDoc);
+                      return (
+                        <>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">Subtotal (Excl. GST):</span>
+                            <span>{formatPGK(grandTot / 1.1)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">PNG GST (10%):</span>
+                            <span>{formatPGK(grandTot - grandTot / 1.1)}</span>
+                          </div>
+                          <div className="flex justify-between font-extrabold text-sm bg-[#162238] text-white p-2 rounded">
+                            <span>TOTAL (PGK):</span>
+                            <span>{formatPGK(grandTot)}</span>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -4099,21 +4263,55 @@ function ExpenseModal({ onClose, onSave }) {
 }
 
 function ApproveRequestModal({ inquiry, onClose, onApproveAndSavePdf }) {
-  const [form, setForm] = useState({ ...inquiry });
+  const [form, setForm] = useState({
+    ...inquiry,
+    extraItems: Array.isArray(inquiry?.extraItems) ? inquiry.extraItems : []
+  });
   const isCars = form.division === 'Tunz Cars';
   const isTrip = form.pricingMode === 'flat_trip' || form.unitLabel === 'Trip';
   const qtyVal = Math.max(1, Number(form.qty || 1));
   const rateVal = Number(form.unitRate || 0);
-  const totalVal = qtyVal * rateVal;
+  const mainLineTotal = qtyVal * rateVal;
+
+  const extras = Array.isArray(form.extraItems) ? form.extraItems : [];
+  const extrasTotal = extras.reduce(
+    (sum, item) => sum + Math.max(1, Number(item.qty || 1)) * Number(item.unitRate || 0),
+    0
+  );
+  const totalVal = mainLineTotal + extrasTotal;
+
+  const addExtraItem = () => {
+    setForm(prev => ({
+      ...prev,
+      extraItems: [
+        ...(prev.extraItems || []),
+        { id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: '', qty: 1, unitLabel: 'Units', unitRate: 0 }
+      ]
+    }));
+  };
+
+  const updateExtraItem = (id, patch) => {
+    setForm(prev => ({
+      ...prev,
+      extraItems: (prev.extraItems || []).map(item => (item.id === id ? { ...item, ...patch } : item))
+    }));
+  };
+
+  const removeExtraItem = (id) => {
+    setForm(prev => ({
+      ...prev,
+      extraItems: (prev.extraItems || []).filter(item => item.id !== id)
+    }));
+  };
 
   return (
     <div className="fixed inset-0 bg-black/65 flex items-center justify-center p-4 z-50 overflow-y-auto">
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          onApproveAndSavePdf({ ...form, qty: qtyVal, unitRate: rateVal, totalAmount: totalVal });
+          onApproveAndSavePdf({ ...form, qty: qtyVal, unitRate: rateVal, extraItems: extras, totalAmount: totalVal });
         }}
-        className="bg-white rounded-2xl p-6 max-w-xl w-full space-y-3.5 shadow-2xl my-8"
+        className="bg-white rounded-2xl p-6 max-w-2xl w-full space-y-3.5 shadow-2xl my-8"
       >
         <div className="flex justify-between items-center border-b border-slate-200 pb-3">
           <div>
@@ -4145,68 +4343,158 @@ function ApproveRequestModal({ inquiry, onClose, onApproveAndSavePdf }) {
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-semibold mb-1">Service / Item Summary *</label>
-          <input required value={form.itemSummary || ''} onChange={e => setForm({ ...form, itemSummary: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm" />
+        <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#162238]">Primary Quote Item / Service</div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Service / Item Summary *</label>
+            <input required value={form.itemSummary || ''} onChange={e => setForm({ ...form, itemSummary: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm bg-white" />
+          </div>
+
+          {isCars && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1">Start Date</label>
+                <input
+                  type="date"
+                  value={form.startDate || ''}
+                  onChange={e => {
+                    const s = e.target.value;
+                    const days = calcDaysInclusive(s, form.endDate || s);
+                    setForm({ ...form, startDate: s, qty: isTrip ? 1 : days });
+                  }}
+                  className="w-full border rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">End / Return Date</label>
+                <input
+                  type="date"
+                  min={form.startDate}
+                  value={form.endDate || ''}
+                  onChange={e => {
+                    const end = e.target.value;
+                    const days = calcDaysInclusive(form.startDate || end, end);
+                    setForm({ ...form, endDate: end, qty: isTrip ? 1 : days });
+                  }}
+                  className="w-full border rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                {isCars ? (isTrip ? 'Trips' : 'Duration (Days)') : 'Quantity'}
+              </label>
+              <input
+                type="number"
+                min="1"
+                required
+                value={form.qty ?? 1}
+                onChange={e => setForm({ ...form, qty: Math.max(1, parseInt(e.target.value || '1', 10) || 1) })}
+                className="w-full border rounded-lg px-3 py-2 text-sm font-bold bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Unit / Daily Rate (PGK)</label>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={form.unitRate ?? 0}
+                onChange={e => setForm({ ...form, unitRate: e.target.value })}
+                className="w-full border rounded-lg px-3 py-2 text-sm font-bold bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Line Subtotal</label>
+              <div className="border border-slate-200 bg-white rounded-lg px-3 py-2 text-sm font-extrabold text-[#162238]">
+                {formatPGK(mainLineTotal)}
+              </div>
+            </div>
+          </div>
         </div>
 
-        {isCars && (
-          <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
+        {/* Additional Quote Items (Name, Quantity, Price) */}
+        <div className="bg-amber-50/50 p-3.5 rounded-xl border border-amber-200 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
             <div>
-              <label className="block text-xs font-semibold mb-1">Start Date</label>
-              <input
-                type="date"
-                value={form.startDate || ''}
-                onChange={e => {
-                  const s = e.target.value;
-                  const days = calcDaysInclusive(s, form.endDate || s);
-                  setForm({ ...form, startDate: s, qty: isTrip ? 1 : days });
-                }}
-                className="w-full border rounded-lg px-2.5 py-1.5 text-xs bg-white"
-              />
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#9A7B3E]">
+                Other Quote Items ({extras.length})
+              </div>
+              <p className="text-[11px] text-slate-500">Add extra products, freight, driver fees, or accessories with quantity and price.</p>
             </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">End / Return Date</label>
-              <input
-                type="date"
-                min={form.startDate}
-                value={form.endDate || ''}
-                onChange={e => {
-                  const end = e.target.value;
-                  const days = calcDaysInclusive(form.startDate || end, end);
-                  setForm({ ...form, endDate: end, qty: isTrip ? 1 : days });
-                }}
-                className="w-full border rounded-lg px-2.5 py-1.5 text-xs bg-white"
-              />
-            </div>
+            <button
+              type="button"
+              onClick={addExtraItem}
+              className="px-3 py-1.5 rounded-lg bg-[#162238] hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5 text-[#E5C98B]" /> Add Item
+            </button>
           </div>
-        )}
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-semibold mb-1">
-              {isCars ? (isTrip ? 'Trips' : 'Duration (Days)') : 'Quantity (Units)'}
-            </label>
-            <input
-              type="number"
-              min="1"
-              required
-              value={form.qty ?? 1}
-              onChange={e => setForm({ ...form, qty: Math.max(1, parseInt(e.target.value || '1', 10) || 1) })}
-              className="w-full border rounded-lg px-3 py-2 text-sm font-bold"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold mb-1">Unit / Daily Rate (PGK)</label>
-            <input
-              type="number"
-              step="0.01"
-              required
-              value={form.unitRate ?? 0}
-              onChange={e => setForm({ ...form, unitRate: e.target.value })}
-              className="w-full border rounded-lg px-3 py-2 text-sm font-bold"
-            />
-          </div>
+          {extras.length > 0 && (
+            <div className="space-y-2">
+              {extras.map((item) => {
+                const iQty = Math.max(1, Number(item.qty || 1));
+                const iRate = Number(item.unitRate || 0);
+                const iSub = iQty * iRate;
+                return (
+                  <div key={item.id} className="grid grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-lg border border-slate-200">
+                    <div className="col-span-12 sm:col-span-5">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Item / Description *</label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="e.g., Freight / Extra Shirt / Charger"
+                        value={item.name || ''}
+                        onChange={e => updateExtraItem(item.id, { name: e.target.value })}
+                        className="w-full border rounded-lg px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Qty *</label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={item.qty ?? 1}
+                        onChange={e => updateExtraItem(item.id, { qty: Math.max(1, parseInt(e.target.value || '1', 10) || 1) })}
+                        className="w-full border rounded-lg px-2 py-1.5 text-xs font-bold"
+                      />
+                    </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Price (PGK) *</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        required
+                        value={item.unitRate ?? 0}
+                        onChange={e => updateExtraItem(item.id, { unitRate: e.target.value })}
+                        className="w-full border rounded-lg px-2 py-1.5 text-xs font-bold"
+                      />
+                    </div>
+                    <div className="col-span-3 sm:col-span-2 text-right">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Subtotal</label>
+                      <div className="text-xs font-extrabold text-[#162238] py-1.5">{formatPGK(iSub)}</div>
+                    </div>
+                    <div className="col-span-1 flex justify-end pt-3">
+                      <button
+                        type="button"
+                        onClick={() => removeExtraItem(item.id)}
+                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700"
+                        title="Remove Item"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div>
