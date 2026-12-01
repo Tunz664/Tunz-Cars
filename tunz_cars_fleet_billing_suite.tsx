@@ -1369,13 +1369,26 @@ ${lines.slice(1).map(x => `• ${x.name} (${x.qty} ${x.unitLabel} @ ${formatPGK(
       ? (isTrip ? 'Trip' : (qty === 1 ? 'Day' : 'Days'))
       : (d.unitLabel || 'Units');
     const unitRate = Number(d.unitRate || 0);
-    const totalAmount = qty * unitRate;
+    const cleanExtras = Array.isArray(d.extraItems)
+      ? d.extraItems
+          .filter(x => String(x?.name || '').trim() || Number(x?.unitRate || 0) > 0)
+          .map((x, i) => ({
+            id: x.id || `bank-line-${i}`,
+            name: String(x.name || 'Catalog Item'),
+            qty: Math.max(1, Number(x.qty || 1)),
+            unitLabel: x.unitLabel || 'Units',
+            unitRate: Number(x.unitRate || 0)
+          }))
+      : [];
+    const extrasSum = cleanExtras.reduce((s, x) => s + x.qty * x.unitRate, 0);
+    const totalAmount = qty * unitRate + extrasSum;
     const rec = {
       ...d,
       id,
       qty,
       unitLabel,
       unitRate,
+      extraItems: cleanExtras,
       totalAmount,
       paidAmount: d.type === 'Official Receipt' ? totalAmount : Number(d.paidAmount || 0)
     };
@@ -3280,7 +3293,12 @@ ${lines.slice(1).map(x => `• ${x.name} (${x.qty} ${x.unitLabel} @ ${formatPGK(
                               {d.division === 'Tunz Cars' && d.startDate && ` (${d.startDate} → ${d.endDate})`}
                             </div>
                           </td>
-                          <td className="p-3 font-extrabold">{formatPGK(d.totalAmount)}</td>
+                          <td className="p-3 font-extrabold">
+                            <div>{formatPGK(getDocGrandTotal(d))}</div>
+                            {Array.isArray(d.extraItems) && d.extraItems.length > 0 && (
+                              <div className="text-[11px] font-bold text-[#9A7B3E]">+{d.extraItems.length} bank item(s)</div>
+                            )}
+                          </td>
                           <td className="p-3">
                             <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${
                               d.status === 'Paid in Full' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
@@ -4017,7 +4035,7 @@ function CatalogModal({ initial, onClose, onSave }) {
   );
 }
 
-function DocumentModal({ initial, vehicles, onClose, onSave }) {
+function DocumentModal({ initial, vehicles, catalog = [], onClose, onSave }) {
   const today = new Date().toISOString().slice(0, 10);
   const [form, setForm] = useState({
     division: 'Tunz Cars',
@@ -4026,20 +4044,106 @@ function DocumentModal({ initial, vehicles, onClose, onSave }) {
     date: today,
     clientName: '',
     clientContact: '',
+    clientEmail: '',
     itemSummary: vehicles[0]?.name || '',
     startDate: today,
     endDate: today,
     qty: 1,
     unitLabel: 'Days',
     unitRate: vehicles[0]?.dailyRate || 250,
+    extraItems: [],
     notes: '10% PNG GST Inclusive',
     ...(initial || {})
   });
 
+  // Items Bank picker state (products/services from `catalog` + fleet vehicles from `vehicles`)
+  const bankItems = useMemo(() => {
+    const catEntries = (Array.isArray(catalog) ? catalog : []).map(item => {
+      const hasSale = item.onSale && Number(item.salePrice) > 0;
+      const price = hasSale ? Number(item.salePrice) : Number(item.unitPrice || 0);
+      return {
+        key: `cat:${item.id}`,
+        sourceLabel: `${item.division} (${item.itemType || 'Product'})${hasSale ? ' • SALE' : ''}`,
+        name: `${item.name}${hasSale ? ' [ON SALE]' : ''}`,
+        unitLabel: 'Units',
+        unitRate: price,
+        meta: item.unit || ''
+      };
+    });
+    const fleetEntries = (Array.isArray(vehicles) ? vehicles : []).map(v => ({
+      key: `veh:${v.id}`,
+      sourceLabel: `Tunz Cars Fleet (${v.town || 'Kavieng'})`,
+      name: `${v.name} (${v.plate})`,
+      unitLabel: 'Days',
+      unitRate: Number(v.dailyRate || 250),
+      meta: v.category || ''
+    }));
+    return [...catEntries, ...fleetEntries];
+  }, [catalog, vehicles]);
+
+  const [selectedBankKey, setSelectedBankKey] = useState(bankItems[0]?.key || '');
+  const [bankQty, setBankQty] = useState(1);
+  const [bankPrice, setBankPrice] = useState(bankItems[0]?.unitRate ?? 0);
+
+  useEffect(() => {
+    const found = bankItems.find(b => b.key === selectedBankKey) || bankItems[0];
+    if (found) {
+      if (!selectedBankKey) setSelectedBankKey(found.key);
+      setBankPrice(found.unitRate);
+    }
+  }, [selectedBankKey, bankItems]);
+
+  const handleBankSelectionChange = (nextKey) => {
+    setSelectedBankKey(nextKey);
+    const found = bankItems.find(b => b.key === nextKey);
+    if (found) {
+      setBankPrice(found.unitRate);
+      setBankQty(1);
+    }
+  };
+
+  const addItemFromBank = () => {
+    const found = bankItems.find(b => b.key === selectedBankKey) || bankItems[0];
+    if (!found) return;
+    const q = Math.max(1, parseInt(bankQty || '1', 10) || 1);
+    const p = Number(bankPrice ?? found.unitRate ?? 0);
+    const newLine = {
+      id: `bank-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: found.name,
+      qty: q,
+      unitLabel: found.unitLabel || 'Units',
+      unitRate: p
+    };
+    setForm(prev => ({
+      ...prev,
+      extraItems: [...(Array.isArray(prev.extraItems) ? prev.extraItems : []), newLine]
+    }));
+  };
+
+  const updateExtraLine = (id, patch) => {
+    setForm(prev => ({
+      ...prev,
+      extraItems: (prev.extraItems || []).map(l => (l.id === id ? { ...l, ...patch } : l))
+    }));
+  };
+
+  const removeExtraLine = (id) => {
+    setForm(prev => ({
+      ...prev,
+      extraItems: (prev.extraItems || []).filter(l => l.id !== id)
+    }));
+  };
+
   const isCars = form.division === 'Tunz Cars';
   const isTrip = form.unitLabel === 'Trip';
   const computedQty = Math.max(1, Number(form.qty || 1));
-  const computedTotal = computedQty * Number(form.unitRate || 0);
+  const mainLineTotal = computedQty * Number(form.unitRate || 0);
+  const extrasList = Array.isArray(form.extraItems) ? form.extraItems : [];
+  const extrasTotal = extrasList.reduce(
+    (sum, item) => sum + Math.max(1, Number(item.qty || 1)) * Number(item.unitRate || 0),
+    0
+  );
+  const computedTotal = mainLineTotal + extrasTotal;
 
   const addDaysToDateStr = (startStr, numDays) => {
     const baseStr = startStr || today;
@@ -4051,10 +4155,20 @@ function DocumentModal({ initial, vehicles, onClose, onSave }) {
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50 overflow-y-auto">
-      <form onSubmit={(e) => { e.preventDefault(); onSave({ ...form, qty: computedQty }); }} className="bg-white rounded-2xl p-6 max-w-lg w-full space-y-3 shadow-xl my-8">
-        <h3 className="text-lg font-bold text-[#162238]">
-          {initial?.id ? `Edit ${form.type}` : `Create ${form.type}`}
-        </h3>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave({ ...form, qty: computedQty, extraItems: extrasList, totalAmount: computedTotal });
+        }}
+        className="bg-white rounded-2xl p-6 max-w-2xl w-full space-y-3.5 shadow-xl my-8"
+      >
+        <div className="flex justify-between items-center border-b border-slate-200 pb-2.5">
+          <h3 className="text-lg font-bold text-[#162238]">
+            {initial?.id ? `Edit ${form.type}` : `Create ${form.type}`}
+          </h3>
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg bg-slate-100"><X className="w-4 h-4" /></button>
+        </div>
+
         <div className="grid grid-cols-3 gap-3">
           <div>
             <label className="block text-xs font-semibold mb-1">Division</label>
@@ -4094,7 +4208,7 @@ function DocumentModal({ initial, vehicles, onClose, onSave }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-xs font-semibold mb-1">Client / Organization *</label>
             <input required value={form.clientName} onChange={e => setForm({ ...form, clientName: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm" />
@@ -4103,85 +4217,218 @@ function DocumentModal({ initial, vehicles, onClose, onSave }) {
             <label className="block text-xs font-semibold mb-1">Phone / Contact</label>
             <input value={form.clientContact} onChange={e => setForm({ ...form, clientContact: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm" />
           </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Client Email</label>
+            <input type="email" placeholder="client@example.com" value={form.clientEmail || ''} onChange={e => setForm({ ...form, clientEmail: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm" />
+          </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-semibold mb-1">Vehicle / Item Description *</label>
-          <input required value={form.itemSummary} onChange={e => setForm({ ...form, itemSummary: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm" />
-        </div>
+        <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#162238]">Primary Item / Service</div>
+          <div>
+            <label className="block text-xs font-semibold mb-1">Vehicle / Item Description *</label>
+            <input required value={form.itemSummary} onChange={e => setForm({ ...form, itemSummary: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm bg-white" />
+          </div>
 
-        {isCars && (
-          <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
+          {isCars && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Start Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={form.startDate || today}
+                  onChange={e => {
+                    const s = e.target.value;
+                    const daysNow = Math.max(1, Number(form.qty || 1));
+                    setForm(prev => ({
+                      ...prev,
+                      startDate: s,
+                      endDate: addDaysToDateStr(s, daysNow)
+                    }));
+                  }}
+                  className="w-full border rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Return Date *</label>
+                <input
+                  type="date"
+                  required
+                  min={form.startDate || today}
+                  value={form.endDate || form.startDate || today}
+                  onChange={e => {
+                    const endVal = e.target.value;
+                    const sVal = form.startDate || today;
+                    const nextDays = calcDaysInclusive(sVal, endVal);
+                    setForm(prev => ({ ...prev, endDate: endVal, qty: nextDays }));
+                  }}
+                  className="w-full border rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Start Date *</label>
+              <label className="block text-xs font-semibold mb-1">
+                {isCars ? (isTrip ? 'Trips' : 'Duration (Days)') : 'Quantity (Units)'}
+              </label>
               <input
-                type="date"
+                type="number"
+                min="1"
                 required
-                value={form.startDate || today}
+                value={form.qty ?? ''}
                 onChange={e => {
-                  const s = e.target.value;
-                  const daysNow = Math.max(1, Number(form.qty || 1));
+                  const rawVal = e.target.value;
+                  const parsedDays = Math.max(1, parseInt(rawVal || '1', 10) || 1);
                   setForm(prev => ({
                     ...prev,
-                    startDate: s,
-                    endDate: addDaysToDateStr(s, daysNow)
+                    qty: rawVal === '' ? '' : parsedDays,
+                    endDate: (isCars && !isTrip) ? addDaysToDateStr(prev.startDate || today, parsedDays) : prev.endDate
                   }));
                 }}
-                className="w-full border rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                onBlur={() => {
+                  if (!form.qty || Number(form.qty) < 1) {
+                    setForm(prev => ({ ...prev, qty: 1 }));
+                  }
+                }}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-bold bg-white"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Return Date *</label>
-              <input
-                type="date"
-                required
-                min={form.startDate || today}
-                value={form.endDate || form.startDate || today}
-                onChange={e => {
-                  const endVal = e.target.value;
-                  const sVal = form.startDate || today;
-                  const nextDays = calcDaysInclusive(sVal, endVal);
-                  setForm(prev => ({ ...prev, endDate: endVal, qty: nextDays }));
-                }}
-                className="w-full border rounded-lg px-2.5 py-1.5 text-xs bg-white"
-              />
+              <label className="block text-xs font-semibold mb-1">
+                {isCars ? 'Daily Rate (PGK)' : 'Unit Rate (PGK)'}
+              </label>
+              <input type="number" step="0.01" required value={form.unitRate} onChange={e => setForm({ ...form, unitRate: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm font-bold bg-white" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Primary Subtotal</label>
+              <div className="border border-slate-200 bg-white rounded-lg px-3 py-2 text-sm font-extrabold text-[#162238]">
+                {formatPGK(mainLineTotal)}
+              </div>
             </div>
           </div>
-        )}
+        </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        {/* Add Several Items from the Items Bank */}
+        <div className="bg-amber-50/60 p-3.5 rounded-xl border border-amber-200 space-y-3">
           <div>
-            <label className="block text-xs font-semibold mb-1">
-              {isCars ? (isTrip ? 'Trips' : 'Duration (Days) — Editable') : 'Quantity (Units)'}
-            </label>
-            <input
-              type="number"
-              min="1"
-              required
-              value={form.qty ?? ''}
-              onChange={e => {
-                const rawVal = e.target.value;
-                const parsedDays = Math.max(1, parseInt(rawVal || '1', 10) || 1);
-                setForm(prev => ({
-                  ...prev,
-                  qty: rawVal === '' ? '' : parsedDays,
-                  endDate: (isCars && !isTrip) ? addDaysToDateStr(prev.startDate || today, parsedDays) : prev.endDate
-                }));
-              }}
-              onBlur={() => {
-                if (!form.qty || Number(form.qty) < 1) {
-                  setForm(prev => ({ ...prev, qty: 1 }));
-                }
-              }}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-bold bg-white"
-            />
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#9A7B3E]">
+              Add Items from Items Bank ({extrasList.length} added)
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Select products, services, or fleet items from your catalog bank, set quantity and price, and click Add to Quote.
+            </p>
           </div>
-          <div>
-            <label className="block text-xs font-semibold mb-1">
-              {isCars ? 'Daily Rate (PGK)' : 'Unit Rate (PGK)'}
-            </label>
-            <input type="number" required value={form.unitRate} onChange={e => setForm({ ...form, unitRate: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm font-bold" />
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-white p-2.5 rounded-xl border border-amber-200">
+            <div className="sm:col-span-6">
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">Select Item from Bank</label>
+              <select
+                value={selectedBankKey}
+                onChange={e => handleBankSelectionChange(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-2.5 py-2 text-xs font-semibold bg-slate-50"
+              >
+                {bankItems.map(b => (
+                  <option key={b.key} value={b.key}>
+                    {b.name} — {b.sourceLabel} ({formatPGK(b.unitRate)})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">Qty</label>
+              <input
+                type="number"
+                min="1"
+                value={bankQty}
+                onChange={e => setBankQty(Math.max(1, parseInt(e.target.value || '1', 10) || 1))}
+                className="w-full border border-slate-300 rounded-lg px-2.5 py-2 text-xs font-bold"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">Price (PGK)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={bankPrice}
+                onChange={e => setBankPrice(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-2.5 py-2 text-xs font-bold"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <button
+                type="button"
+                onClick={addItemFromBank}
+                className="w-full py-2 px-2.5 rounded-lg bg-[#162238] hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#E5C98B]" /> Add
+              </button>
+            </div>
           </div>
+
+          {extrasList.length > 0 && (
+            <div className="space-y-2">
+              {extrasList.map((line) => {
+                const lQty = Math.max(1, Number(line.qty || 1));
+                const lRate = Number(line.unitRate || 0);
+                const lSub = lQty * lRate;
+                return (
+                  <div key={line.id} className="grid grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-lg border border-slate-200">
+                    <div className="col-span-12 sm:col-span-5">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Item Description</label>
+                      <input
+                        type="text"
+                        required
+                        value={line.name || ''}
+                        onChange={e => updateExtraLine(line.id, { name: e.target.value })}
+                        className="w-full border rounded-lg px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Qty</label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={line.qty ?? 1}
+                        onChange={e => updateExtraLine(line.id, { qty: Math.max(1, parseInt(e.target.value || '1', 10) || 1) })}
+                        className="w-full border rounded-lg px-2 py-1.5 text-xs font-bold"
+                      />
+                    </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Price (PGK)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        required
+                        value={line.unitRate ?? 0}
+                        onChange={e => updateExtraLine(line.id, { unitRate: e.target.value })}
+                        className="w-full border rounded-lg px-2 py-1.5 text-xs font-bold"
+                      />
+                    </div>
+                    <div className="col-span-3 sm:col-span-2 text-right">
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Subtotal</label>
+                      <div className="text-xs font-extrabold text-[#162238] py-1.5">{formatPGK(lSub)}</div>
+                    </div>
+                    <div className="col-span-1 flex justify-end pt-3">
+                      <button
+                        type="button"
+                        onClick={() => removeExtraLine(line.id)}
+                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700"
+                        title="Remove Item"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div>
@@ -4190,7 +4437,10 @@ function DocumentModal({ initial, vehicles, onClose, onSave }) {
         </div>
 
         <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 flex justify-between items-center text-xs font-extrabold text-[#162238]">
-          <span>Total ({computedQty} {isCars ? (computedQty === 1 ? 'Day' : 'Days') : 'Units'} × {formatPGK(form.unitRate)}):</span>
+          <span>
+            Grand Total ({computedQty} {isCars ? (computedQty === 1 ? 'Day' : 'Days') : 'Units'} × {formatPGK(form.unitRate)}
+            {extrasList.length > 0 ? ` + ${extrasList.length} bank item(s)` : ''}):
+          </span>
           <span className="text-sm text-[#9E2A2B]">{formatPGK(computedTotal)}</span>
         </div>
 
