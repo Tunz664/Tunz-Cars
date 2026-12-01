@@ -493,86 +493,6 @@ const generateAndSaveQuotePdf = async (docItem, settings) => {
     });
 
     pdf.setDrawColor(226, 232, 240);
-    pdf.setLineWidth(0.3);
-    pdf.roundedRect(15, 44, 180, 28, 2, 2, 'FD');
-
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(8);
-    pdf.setTextColor(154, 123, 62);
-    pdf.text('CLIENT / ORGANIZATION:', 20, 50.5);
-
-    pdf.setTextColor(15, 23, 42);
-    pdf.setFontSize(10.5);
-    pdf.text(String(docItem.clientName || ''), 20, 56.5);
-
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(8.5);
-    pdf.setTextColor(71, 85, 105);
-    const contactLine = [
-      docItem.clientContact ? `Contact: ${docItem.clientContact}` : '',
-      docItem.clientEmail ? `Email: ${docItem.clientEmail}` : ''
-    ].filter(Boolean).join('  •  ') || 'Contact: N/A';
-    pdf.text(contactLine, 20, 62.5);
-
-    if (isCars && docItem.startDate) {
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(8);
-      pdf.setTextColor(154, 123, 62);
-      pdf.text('HIRE / SERVICE PERIOD:', 190, 50.5, { align: 'right' });
-      pdf.setTextColor(22, 34, 56);
-      pdf.setFontSize(9.5);
-      pdf.text(`${docItem.startDate} to ${docItem.endDate || docItem.startDate}`, 190, 56.5, { align: 'right' });
-      pdf.setTextColor(158, 42, 43);
-      pdf.text(`Duration: ${qtyVal} ${unitLabel}`, 190, 62.5, { align: 'right' });
-    }
-
-    // Table Header
-    let y = 80;
-    pdf.setFillColor(22, 34, 56);
-    pdf.rect(15, y, 180, 9, 'F');
-    pdf.setTextColor(255, 255, 255);
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(8.5);
-    pdf.text('Description', 18, y + 6);
-    pdf.text(`Duration / Qty (${unitLabel})`, 122, y + 6, { align: 'center' });
-    pdf.text(`Rate per ${qtyVal === 1 && unitLabel === 'Days' ? 'Day' : unitLabel.replace(/s$/, '')} (PGK)`, 158, y + 6, { align: 'right' });
-    pdf.text('Total (PGK)', 192, y + 6, { align: 'right' });
-
-    // Table Row
-    y += 14;
-    pdf.setTextColor(15, 23, 42);
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(9.5);
-    const titleLines = pdf.splitTextToSize(String(docItem.itemSummary || ''), 90);
-    pdf.text(titleLines, 18, y);
-
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(9);
-    pdf.text(`${qtyVal} ${unitLabel}`, 122, y, { align: 'center' });
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(8.5);
-    pdf.text(formatPGK(docItem.unitRate), 158, y, { align: 'right' });
-    pdf.setFont('helvetica', 'bold');
-    pdf.text(formatPGK(totalAmt), 192, y, { align: 'right' });
-
-    y += titleLines.length * 5 + 1.5;
-    if (isCars && docItem.startDate) {
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(8);
-      pdf.setTextColor(51, 65, 85);
-      pdf.text(`Schedule: ${docItem.startDate} to ${docItem.endDate || docItem.startDate} (${qtyVal} ${unitLabel})`, 18, y);
-      y += 4.5;
-    }
-    if (docItem.notes) {
-      pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(8);
-      pdf.setTextColor(100, 116, 139);
-      const noteLines = pdf.splitTextToSize(String(docItem.notes), 92);
-      pdf.text(noteLines, 18, y);
-      y += noteLines.length * 4.5 + 3;
-    }
-
-    pdf.setDrawColor(226, 232, 240);
     pdf.line(15, y + 2, 195, y + 2);
     y += 10;
 
@@ -638,7 +558,7 @@ const generateAndSaveQuotePdf = async (docItem, settings) => {
   }
 };
 
-const compressImageFile = (file, maxW = 720, quality = 0.72) => new Promise((resolve, reject) => {
+const compressImageFile = (file, maxW = 600, quality = 0.65) => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = (ev) => {
     const img = new Image();
@@ -863,7 +783,12 @@ function TunzAccessoriesSuite() {
     if (!user || !db) return;
     try {
       await setDoc(doc(db, 'artifacts', APP_ID, 'public', 'data', col, id), payload, { merge: true });
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      console.error('Cloud save error:', e);
+      if (String(e?.message || '').toLowerCase().includes('exceeds the maximum allowed size')) {
+        alert('Too many large photos on this single item for cloud storage. Please keep 4–6 compressed photos per item and save again.');
+      }
+    }
   };
 
   const deleteCloud = async (col, id) => {
@@ -882,9 +807,7 @@ function TunzAccessoriesSuite() {
       ? `Period: ${docItem.startDate} to ${docItem.endDate} (${qtyVal} ${label})`
       : `Quantity: ${qtyVal} ${label} @ ${formatPGK(docItem.unitRate)}`;
     const extrasText = lines.length > 1
-      ? `Additional Items:
-${lines.slice(1).map(x => `• ${x.name} (${x.qty} ${x.unitLabel} @ ${formatPGK(x.unitRate)}) = ${formatPGK(x.lineTotal)}`).join('
-')}`
+      ? `Additional Items:\n${lines.slice(1).map(x => `• ${x.name} (${x.qty} ${x.unitLabel} @ ${formatPGK(x.unitRate)}) = ${formatPGK(x.lineTotal)}`).join('\n')}`
       : '';
     const isQuote = docItem.type === 'Quotation';
     return [
@@ -1315,7 +1238,7 @@ ${lines.slice(1).map(x => `• ${x.name} (${x.qty} ${x.unitLabel} @ ${formatPGK(
 
   const saveVehicle = async (v) => {
     const isNew = !v.id;
-    const id = v.id || `TC-VEH-${String(vehicles.length + 1).padStart(2, '0')}`;
+    const id = v.id || `TC-VEH-${Date.now().toString().slice(-6)}`;
     const rec = {
       ...v,
       id,
@@ -1333,7 +1256,7 @@ ${lines.slice(1).map(x => `• ${x.name} (${x.qty} ${x.unitLabel} @ ${formatPGK(
 
   const saveCarService = async (srv) => {
     const isNew = !srv.id;
-    const id = srv.id || `TC-SRV-${String(carServices.length + 1).padStart(2, '0')}`;
+    const id = srv.id || `TC-SRV-${Date.now().toString().slice(-6)}`;
     const rec = { ...srv, id, rate: Number(srv.rate || 0), active: srv.active !== false };
     setCarServices(prev => isNew ? [...prev, rec] : prev.map(x => x.id === id ? rec : x));
     await saveCloud('car_services', id, rec);
@@ -1342,7 +1265,7 @@ ${lines.slice(1).map(x => `• ${x.name} (${x.qty} ${x.unitLabel} @ ${formatPGK(
 
   const saveCatalogItem = async (item) => {
     const isNew = !item.id;
-    const id = item.id || `TA-SKU-${String(catalog.length + 1).padStart(2, '0')}`;
+    const id = item.id || `TA-SKU-${Date.now().toString().slice(-6)}`;
     const rec = {
       ...item,
       id,
@@ -2255,9 +2178,11 @@ ${lines.slice(1).map(x => `• ${x.name} (${x.qty} ${x.unitLabel} @ ${formatPGK(
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
               <div className="lg:col-span-2 space-y-4">
-                <h3 className="text-lg font-bold text-[#162238]">
-                  1. Select {publicTab === 'organics' ? 'Tunz Organics Products & Packages' : 'Tech & Merch Products, Services & Sale Items'}
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-lg font-bold text-[#162238]">
+                    1. Browse & Select {publicTab === 'organics' ? 'Tunz Organics Products & Packages' : 'Tech & Merch Products, Services & Sale Items'} ({filteredCatalog.length} Available)
+                  </h3>
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {filteredCatalog.map((item) => {
                     const isSelected = selectedProduct?.id === item.id;
@@ -3737,14 +3662,16 @@ function LightboxModal({ images = [], title = '', startIndex = 0, onClose }) {
 function MultiPhotoUploader({ images = [], onChange, minRecommended = 0, label = 'Photos' }) {
   const [processing, setProcessing] = useState(false);
 
+  const MAX_PHOTOS = 12;
+
   const handleFiles = async (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
     setProcessing(true);
     try {
-      const remainingSlots = Math.max(0, 6 - images.length);
+      const remainingSlots = Math.max(0, MAX_PHOTOS - images.length);
       const batch = files.slice(0, remainingSlots);
-      const compressedList = await Promise.all(batch.map(f => compressImageFile(f, 720, 0.72)));
+      const compressedList = await Promise.all(batch.map(f => compressImageFile(f, 560, 0.62)));
       onChange([...images, ...compressedList]);
     } catch (err) {
       console.error('Photo upload error:', err);
@@ -3758,7 +3685,7 @@ function MultiPhotoUploader({ images = [], onChange, minRecommended = 0, label =
     <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2.5">
       <div className="flex items-center justify-between">
         <label className="text-xs font-bold text-[#162238] flex items-center gap-1.5">
-          <Camera className="w-3.5 h-3.5 text-[#9A7B3E]" /> {label} ({images.length} / 6 uploaded)
+          <Camera className="w-3.5 h-3.5 text-[#9A7B3E]" /> {label} ({images.length} / {MAX_PHOTOS} uploaded)
         </label>
         {minRecommended > 0 && (
           <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
@@ -3791,7 +3718,7 @@ function MultiPhotoUploader({ images = [], onChange, minRecommended = 0, label =
         </div>
       )}
 
-      {images.length < 6 && (
+      {images.length < MAX_PHOTOS && (
         <label className="flex items-center justify-center gap-2 border-2 border-dashed border-slate-300 hover:border-[#9A7B3E] rounded-lg p-3 cursor-pointer bg-white transition">
           <Upload className="w-4 h-4 text-[#9A7B3E]" />
           <span className="text-xs font-bold text-slate-700">
